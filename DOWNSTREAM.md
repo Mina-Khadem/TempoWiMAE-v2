@@ -160,6 +160,10 @@ on your own data, train the head on data that were scaled in the same way as at 
 
 ## Reproducing the paper
 
+Two pretrained models are provided. The default model `tempowimae_v2_nano.pth` was pretrained for 200 epochs
+on all sixteen WiFo datasets. The matched model `tempowimae_v2_nano_matched.pth` was pretrained for 25 epochs
+on four of them, with the same data and epochs as the models it is compared with in the paper.
+
 The comparison tables use the matched model. Channel estimation and prediction use one head seed (100), beam
 prediction the mean over five seeds and localization over ten.
 

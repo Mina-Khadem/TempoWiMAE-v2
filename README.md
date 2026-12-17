@@ -1,29 +1,103 @@
 # TempoWiMAE-v2
 
-TempoWiMAE-v2 is a self-supervised foundation model for time-varying wireless channels. It is a masked
-autoencoder for channel state information (CSI) over time, subcarriers and antennas. Its pretrained
-encoder is used for channel estimation, channel prediction, beam prediction and localization.
+Official PyTorch implementation of
 
-- **Factored space-time attention.** Attention alternates between temporal and spatial-frequency blocks.
-  The pattern is an attention bias and adds no parameters.
-- **Geometry-aware tokens.** Each token covers 4 snapshots, 4 subcarriers and one 2 × 2 sub-array of the
-  planar antenna array.
-- **Channel dynamics-aware pretraining.** Masked reconstruction with six masking patterns is combined with
-  multi-lag channel correlation (MLCC) and cross-temporal contrastive learning (CTCL).
+> **TempoWiMAE: Self-Supervised Spatiotemporal Representation Learning for Wireless Channels**<br>
+> Mina Khadem, Sina Beyraghi, Giovanni Geraci
 
-This repository contains the pretrained models, the [pretraining code](PRETRAIN.md), the code of the four
-[downstream tasks](DOWNSTREAM.md) and the [preparation of the datasets](DATASET.md).
+TempoWiMAE-v2 is a self-supervised foundation model for time-varying wireless channels. It learns from
+unlabeled sequences of channel state information (CSI) how a channel is structured over frequency and
+antennas, and how it evolves over time. The pretrained encoder is then kept frozen and reused for channel
+estimation, channel prediction, beam prediction and localization.
 
-## Pretrained models
+<p align="center">
+  <img src="assets/overview.png" width="100%" alt="Overview of TempoWiMAE-v2: pretraining and downstream evaluation">
+</p>
 
-| Model | Pretraining data | Epochs | Encoder parameters | File | SHA-256 |
-|---|---|---|---|---|---|
-| **TempoWiMAE-v2 nano** (default) | 16 WiFo datasets, 144,000 samples | 200 | 209,600 | [tempowimae_v2_nano.pth](checkpoints/tempowimae_v2_nano.pth) | `9b231d2a` |
-| TempoWiMAE-v2 nano, matched | 4 WiFo datasets, 36,000 samples | 25 | 209,600 | [tempowimae_v2_nano_matched.pth](checkpoints/tempowimae_v2_nano_matched.pth) | `311d53af` |
+## Motivation
 
-Use the first model for your own work. The second one was pretrained with the same data and epochs as the
-models it is compared with in the paper, and reproduces the paper's comparison tables. Both files contain
-the weights after the last epoch, and the complete masked autoencoder (356,352 parameters).
+Most deep learning models for wireless communications are built for one task and one scenario, and have to be
+trained again when either changes. Foundation models learn reusable representations from unlabeled data
+instead. For wireless channels, two properties make this difficult:
+
+- **Channels move.** Mobility, scattering and Doppler change the channel from one snapshot to the next. Many
+  wireless foundation models process single snapshots and never see this evolution.
+- **Antennas have a geometry.** The direction of a propagation path appears as a phase progression along both
+  dimensions of a planar array. Tokens built along a flat list of antennas capture only one of them.
+
+TempoWiMAE-v2 takes both into account at three stages: how CSI is divided into tokens, how tokens interact,
+and what the model has to learn during pretraining.
+
+## Method
+
+The model is an asymmetric masked autoencoder. A sequence of complex CSI snapshots is divided into small
+blocks of time, subcarriers and antennas, called tubelets. Most of them are hidden, the encoder processes
+only the visible ones, and a light decoder reconstructs the rest. After pretraining, the decoder is
+discarded.
+
+### 1. Geometry-aware tubelet tokenization
+
+Each token covers 4 snapshots, 4 subcarriers and 4 antennas. Instead of four consecutive antennas, which form
+one column of the array, the four antennas form a 2 × 2 sub-array. Every token therefore contains phase
+differences along both array dimensions. This is a fixed reordering of the antennas, so the numbers of tokens
+and parameters stay the same.
+
+<p align="center">
+  <img src="assets/tokenization.png" width="90%" alt="Geometry-aware tubelet tokenization">
+</p>
+
+### 2. Factored space-time attention
+
+Joint attention lets every token interact with every other token. TempoWiMAE-v2 separates the two kinds of
+interaction across layers:
+
+- **Temporal layers (T)** connect the same subcarrier-antenna position over time.
+- **Spatial-frequency layers (S)** connect all positions within the same time step.
+
+The separation is a fixed bias, 0 for allowed pairs and −∞ for all others, that is added to the attention
+scores. It has no parameters, works with any set of visible tokens, and gives joint attention again when it
+is removed. Both variants can thus be compared with identical model capacity. The positional encoding follows
+the same idea and is the sum of a temporal and a spatial-frequency part.
+
+<p align="center">
+  <img src="assets/attention.png" width="60%" alt="Joint attention and factored attention">
+</p>
+
+### 3. Channel dynamics-aware pretraining
+
+Three objectives are combined:
+
+```math
+\mathcal{L}_{\mathrm{CD}} = \mathcal{L}_{\mathrm{NMSE}} + \lambda_{\mathrm{MLCC}}\,\mathcal{L}_{\mathrm{MLCC}} + \lambda_{\mathrm{CTCL}}\,\mathcal{L}_{\mathrm{CTCL}}
+```
+
+| Objective | What the encoder has to do |
+|---|---|
+| **Masked reconstruction** | Recover the hidden tubelets from the visible ones |
+| **Multi-lag channel correlation (MLCC)** | Predict how well the channel still matches itself 1, 2, 4 and 8 snapshots later, that is, how fast it ages |
+| **Cross-temporal contrastive learning (CTCL)** | Recognize that the first and the second half of a sequence belong to the same channel, that is, find what persists over time |
+
+For the reconstruction, one of six masking patterns is drawn for every batch and hides 60 % of the tokens.
+Patterns that hide complete time steps are drawn most often, because they force the model to learn the
+evolution of the channel. The heads of the two additional objectives are used only during pretraining and add
+no cost afterwards.
+
+<p align="center">
+  <img src="assets/masking.png" width="70%" alt="Six masking patterns"><br>
+  <sub>The six masking patterns. Blue tokens are hidden, gray tokens are visible.</sub>
+</p>
+
+## Downstream tasks
+
+The encoder stays frozen and only a small head is trained for each task. Partial and full fine-tuning and
+training from scratch are also supported.
+
+| Task | Question |
+|---|---|
+| **Channel estimation** | What is the full channel, given pilots on every fourth subcarrier? |
+| **Channel prediction** | What are the next snapshots, given the past ones? |
+| **Beam prediction** | Which 28 GHz beam will be the best one, given past 3.5 GHz channels? |
+| **Localization** | Where is the user, given one channel snapshot and a camera image? |
 
 ## Installation
 
@@ -96,27 +170,6 @@ python main_downstream.py --task localization
 python main_pretrain.py
 ```
 
-## Results
-
-Test results with a frozen encoder. The matched model reproduces the values of the paper:
-
-| Task | Setting | Metric | Paper | Matched model | Default model |
-|---|---|---|---|---|---|
-| Channel estimation | 4 snapshots, every 4th subcarrier | NMSE (dB) | -15.75 | -15.75 | -15.14 |
-| Channel prediction | 3 → 1 | NMSE (dB) | -20.96 | -20.96 | -21.12 |
-| | 2 → 2 | NMSE (dB) | -18.27 | -18.27 | -17.76 |
-| | 4 → 1 | NMSE (dB) | -15.89 | -15.89 | -19.17 |
-| | 8 → 1 | NMSE (dB) | -11.49 | -11.49 | -14.49 |
-| | 11 → 1 | NMSE (dB) | -20.73 | -20.73 | -21.43 |
-| Beam prediction, | 32 beams | Top-1 (%) | 83.7 | 83.7 | 83.2 |
-| mean of five scenarios | 64 beams | Top-1 (%) | 75.3 | 75.3 | 75.4 |
-| | 256 beams | Top-1 (%) | 65.3 | 65.3 | 65.6 |
-| Localization | five position folds | Mean error (m) | 2.74 ± 0.33 | 2.74 ± 0.33 | 2.87 ± 0.37 |
-
-The channel-prediction values of the default model are also those of the scaling study in the paper. Its
-other values were computed with this code and are not part of the paper. The commands are listed in
-[DOWNSTREAM.md](DOWNSTREAM.md#reproducing-the-paper).
-
 ## Repository structure
 
 ```text
@@ -134,28 +187,27 @@ tempowimae/
     engine.py           Encoder modes and the training loop shared by the downstream tasks
     utils.py            Configuration, checkpoints, random seeds and metrics
 checkpoints/            Pretrained models
+assets/                 Figures of this page
 ```
 
 ## Citation
 
-If you use this code or the pretrained models, please cite this repository:
+If this work is useful for your research, please cite:
 
 ```bibtex
-@software{khadem2026tempowimaev2,
-  author = {Khadem, Mina},
-  title  = {{TempoWiMAE-v2}},
-  year   = {2026}
+@misc{khadem2026tempowimae,
+  author = {Khadem, Mina and Beyraghi, Sina and Geraci, Giovanni},
+  title  = {{TempoWiMAE}: Self-Supervised Spatiotemporal Representation Learning for Wireless Channels},
+  year   = {2026},
+  url    = {https://github.com/Mina-Khadem/TempoWiMAE-v2}
 }
 ```
 
-The reference of the associated paper will be added here when it is available.
-
-## Author
+## Contact
 
 Mina Khadem  
 Wireless and Secure Communications Research Group (WiSeCom)  
-Universitat Pompeu Fabra (UPF), Barcelona  
-2026
+Universitat Pompeu Fabra (UPF), Barcelona
 
 ## License and acknowledgments
 
