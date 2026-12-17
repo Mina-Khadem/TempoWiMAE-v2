@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: If you use this software or the pretrained models, please cite them as below.
+type: software
+title: TempoWiMAE-v2
+authors:
+  - family-names: Khadem
+    given-names: Mina
+    affiliation: Universitat Pompeu Fabra (UPF), Barcelona
+date-released: 2026-12-16

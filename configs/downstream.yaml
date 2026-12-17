@@ -1,0 +1,119 @@
+# Settings of the four downstream tasks. Choose one with
+#   python main_downstream.py --task channel_estimation | channel_prediction | beam_prediction | localization
+# The section "common" applies to all tasks, the other sections to one task each.
+# The defaults are the settings of the paper: frozen encoder, only the task head is trained.
+# The folders of the datasets are set at the top of main_downstream.py.
+
+# =============================================================================
+# All tasks
+# =============================================================================
+common:
+  device: auto                          # Options: auto, cpu, cuda, cuda:<index>
+  encoder:
+    mode: frozen                        # Options: frozen (paper), partial, full, scratch (random weights, all trained)
+    trainable_layers: [blocks.5, norm]  # Only for mode partial. Options: patch_embed, blocks.0 ... blocks.5, norm
+    size: nano                          # Only for mode scratch. Options: nano, tiny, little, small, base
+
+# In every task, "fine_tuning" replaces values of "training" in the modes partial, full and scratch.
+
+# =============================================================================
+# Channel estimation: full CSI from pilots on every fourth subcarrier
+# =============================================================================
+channel_estimation:
+  data:
+    scenario: urban_0p5ms               # Options: urban_0p5ms, urban_2ms, array64_0p5ms, or the name of your own .npz files
+    pilot_spacing: 4                    # Pilots on subcarriers 0, 4, 8, ...; a divisor of the number of subcarriers (paper: 4)
+    num_train_samples: null             # null = all 800; label-efficiency study: 40, 80, 200, 400
+  head:
+    layers: 2                           # Linear layers per token. Options: 1, 2 (paper), 3
+  training:
+    seeds: [100]                        # One model per seed; paper: 100, and 100, 101, 202 for mean and deviation
+    epochs: 200
+    batch_size: 64
+    optimizer: adam                     # Options: adam, adamw
+    learning_rate: 1.0e-4               # Constant
+    encoder_learning_rate: null         # Trainable encoder parameters; null = learning_rate
+    weight_decay: 0.0
+    early_stopping_patience: 50         # Epochs without better validation NMSE; null disables early stopping
+    head_device: auto                   # Device of the head when the encoder is frozen. Options: auto, cpu, cuda
+  fine_tuning: {}
+
+# =============================================================================
+# Channel prediction: future snapshots from observed snapshots
+# =============================================================================
+channel_prediction:
+  data:
+    scenario: urban_0p5ms               # Options: urban_0p5ms, urban_2ms, array64_0p5ms, or the name of your own .npz files
+    # The sum of both is limited by the stored sequence (urban_0p5ms: 16, urban_2ms and array64_0p5ms: 12).
+    # Paper: 3 -> 1, 2 -> 2, 4 -> 1, 8 -> 1, 11 -> 1
+    observed_snapshots: 3
+    prediction_horizon: 1
+    num_train_samples: null             # null = all 800; label-efficiency study: 40, 80, 200, 400
+  head:
+    layers: 2                           # Linear layers per token. Options: 1, 2 (paper), 3
+  training:
+    seeds: [100]                        # One model per seed; paper: 100, and 100, 101, 202 for mean and deviation
+    epochs: 200
+    batch_size: 64
+    optimizer: adam                     # Options: adam, adamw
+    learning_rate: 1.0e-3               # Constant
+    encoder_learning_rate: null         # Trainable encoder parameters; null = learning_rate
+    weight_decay: 0.0
+    early_stopping_patience: null       # Epochs without better validation NMSE; null = train all epochs (paper)
+    head_device: auto                   # Device of the head when the encoder is frozen. Options: auto, cpu, cuda
+  fine_tuning: {}
+
+# =============================================================================
+# Beam prediction: best 28-GHz beam at the next snapshot from 3.5-GHz CSI
+# =============================================================================
+beam_prediction:
+  data:
+    # User speed and snapshot spacing. Options: 30kmh_2ms, 60kmh_2ms, 30kmh_20ms, 60kmh_20ms, 60kmh_50ms,
+    # or the name of your own .npz files.
+    scenario: 30kmh_2ms
+    observed_snapshots: 12              # Most recent snapshots used; a multiple of 4 up to the stored 12 (paper: 12)
+    window_snapshots: 16                # Encoder window; the remaining snapshots are masked tokens (paper: 16)
+  head:
+    type: temporal_gru                  # Options: temporal_gru (main head), pooled_linear, pooled_mlp, pooled_gru
+    num_beams: 32                       # Codebook size. Options: 16, 32, 64, 128, 256 (paper: 32, 64, 256)
+    components: 32                      # PCA dimension of every time bin (temporal_gru), between 1 and 64
+  training:
+    seeds: [1, 2, 3, 4, 5]              # One head per seed; pooled heads in the paper: [1, 2, 3]
+    epochs: 300
+    batch_size: 64
+    optimizer: adam                     # Options: adam, adamw (pooled heads in the paper: adamw)
+    learning_rate: 1.0e-3               # Constant
+    encoder_learning_rate: null         # Trainable encoder parameters; null = learning_rate
+    weight_decay: 1.0e-4
+    selection_metric: top1              # Validation metric. Options: top1, macro_f1 (pooled heads in the paper)
+    early_stopping_patience: 25         # Epochs without improvement; null disables early stopping
+    head_device: cpu                    # Device of the head when the encoder is frozen. Options: auto, cpu (paper), cuda
+  fine_tuning:                          # Not in the paper, which reports this task with frozen encoders only
+    seeds: [1]
+    epochs: 100
+    encoder_learning_rate: 1.0e-4
+
+# =============================================================================
+# Localization: position along the road from one CSI snapshot and one image
+# =============================================================================
+localization:
+  data:
+    # Options: position_folds (paper: all 600 labelled samples, evaluation positions excluded from training),
+    # official (500 training and 100 validation samples of the original split).
+    protocol: position_folds
+    group_size: 40                      # Samples per contiguous position group (position_folds)
+    num_folds: 5                        # Number of folds (position_folds)
+  head:
+    components: 32                      # PCA dimension of the CSI feature, between 1 and 64
+  training:
+    seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]   # One head per fold and seed
+    epochs: 12800                       # Fixed number of epochs without model selection
+    batch_size: 64
+    optimizer: adam                     # Options: adam (frozen encoder: always adam), adamw
+    learning_rate: 1.0e-3               # Constant
+    encoder_learning_rate: null         # Trainable encoder parameters; null = learning_rate
+    weight_decay: 0.0
+  fine_tuning:                          # Not in the paper, which reports this task with frozen encoders only
+    seeds: [0]
+    epochs: 200
+    encoder_learning_rate: 1.0e-4

@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+
+# Data and results
+/datasets/
+/outputs/
+*.npz
+*.npy
+*.h5
+*.mat
+
+# Only the released models belong to the repository
+*.pth
+!/checkpoints/tempowimae_v2_nano.pth
+!/checkpoints/tempowimae_v2_nano_matched.pth

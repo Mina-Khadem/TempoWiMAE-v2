@@ -1,0 +1,79 @@
+# TempoWiMAE-v2 pretraining.
+# The values below are the final nano model: 200 epochs on the sixteen WiFo datasets.
+# The data folder is set at the top of main_pretrain.py.
+# Any option can be changed on the command line, e.g. --epochs 25 or --set model.attention=joint.
+
+seed: 100                             # Seed of the weights, data order and masks
+device: auto                          # Options: auto, cpu, cuda, cuda:<index>
+
+data:
+  # WiFo datasets used for pretraining. Options: any subset of 1-16.
+  # Matched-pretraining comparison of the paper: [4, 7, 12, 16]
+  datasets: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+  max_train_samples_per_dataset: null       # null uses all 9000 samples per dataset
+  max_validation_samples_per_dataset: 500   # Paper: 500 (sixteen datasets), null = all 2000 (matched pretraining)
+  preload_to_memory: true             # true needs about 20 GB of memory for all datasets; false reads from disk
+  num_workers: 4                      # Data-loading processes; 0 loads in the main process
+
+model:
+  size: nano                          # Options: nano, tiny, little, small, base (token dimension 64, 96, 128, 256, 512)
+  num_snapshots: 16                   # Multiple of tubelet_size; also of 2 * tubelet_size when the CTCL weight is positive
+  num_subcarriers: 32                 # Multiple of patch_size[0]
+  num_antennas: 32                    # Multiple of patch_size[1]
+  tubelet_size: 4                     # Snapshots per token. Options: 1, 2, 4, 8 (divisors of num_snapshots)
+  patch_size: [4, 4]                  # Subcarriers and antennas per token; the second value must be 4 for geometry_aware
+  in_channels: 2                      # Real and imaginary part
+  tokenization: geometry_aware        # Options: geometry_aware (2 x 2 sub-arrays), sequential (consecutive antennas)
+  array_shape: [4, 8]                 # Rows and columns of the planar array (both even); null for a linear array
+  attention: factored                 # Options: factored (alternating temporal / spatial blocks), joint
+  attention_scope: both               # Stages with factored attention. Options: both, encoder, decoder
+  attention_cycle: temporal_spatial   # Options: temporal_spatial, temporal_frequency_antenna
+  temporal_window: 0                  # Largest token distance in temporal attention; 0 = unlimited
+  positional_encoding: factored       # Options: factored, flat, none (none requires a rotary encoding)
+  rotary_encoding: none               # Options: none, temporal, factored
+  rotary_base: 10000.0
+
+masking:
+  # One pattern is drawn per batch with probability proportional to its weight.
+  # Options: random, tube, temporal_frame, temporal_tail, antenna_tube, frequency_tube.
+  # A single entry gives single-pattern masking, as in the masking ablation:
+  #   --set 'masking.patterns={temporal_frame: {weight: 1.0, ratio: 0.6}}'
+  # ratio: fraction of masked tokens between 0 and 1, rounded down to whole tokens,
+  # time steps or groups (temporal patterns mask 2 of 4 time steps at 0.60).
+  patterns:
+    random:         {weight: 0.20, ratio: 0.60}
+    tube:           {weight: 0.05, ratio: 0.60}
+    temporal_frame: {weight: 0.50, ratio: 0.60}
+    antenna_tube:   {weight: 0.05, ratio: 0.60}
+    temporal_tail:  {weight: 0.15, ratio: 0.60}
+    frequency_tube: {weight: 0.05, ratio: 0.60}
+
+objectives:                           # Total loss = reconstruction + weight * MLCC + weight * CTCL
+  reconstruction:
+    standardize_targets: true         # Options: true (zero mean and unit variance per token), false
+  mlcc:                               # Multi-lag channel correlation
+    weight: 0.5                       # 0 disables the objective
+    lags: [1, 2, 4, 8]                # Snapshot separations between 1 and num_snapshots - 1
+  ctcl:                               # Cross-temporal contrastive learning
+    weight: 0.1                       # 0 disables the objective
+    temperature: 0.2                  # InfoNCE temperature
+    views: temporal_split             # Options: temporal_split (first / second half), token_subsets (random token halves)
+    random_phase: true                # Independent common phase rotation of every view. Options: true, false
+    projection_hidden_dim: 128
+    projection_dim: 64
+
+optimization:                         # AdamW
+  epochs: 200                         # Paper: 200 (sixteen datasets), 25 (matched pretraining)
+  batch_size: 128
+  learning_rate: 1.0e-3               # Peak value after the warm-up
+  warmup_learning_rate: 1.0e-4        # Value at the first step
+  final_learning_rate: 1.0e-5         # Value at the end of the cosine decay
+  warmup_epochs: 5
+  weight_decay: 0.05
+  betas: [0.9, 0.95]
+  gradient_clipping: 0.05             # Largest gradient norm; 0 disables clipping
+  mixed_precision: true               # bfloat16 on supported CUDA devices; 32-bit otherwise
+
+output:
+  save_every_epochs: 100              # Model checkpoint interval; 0 saves only the final epoch
+  log_every_steps: 50
